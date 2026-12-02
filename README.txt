@@ -9,8 +9,8 @@ No Python, no VLC needed. Everything is inside this folder.
 
 INSTALL
 ───────
-1. Unzip the whole folder anywhere (e.g. Documents\SunnahRadio).
-   Keep the "bin" folder next to SunnahRadio.exe.
+1. Unzip anywhere (e.g. Documents\SunnahRadio). You get SunnahRadio.exe,
+   a "bin" folder (keep it next to the exe) and this README.
 2. Double-click SunnahRadio.exe.
    First run: Windows SmartScreen may say "Windows protected your PC"
    → click "More info" → "Run anyway" (the app is not code-signed).

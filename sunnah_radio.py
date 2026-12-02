@@ -41,7 +41,7 @@ import time
 import traceback
 
 APP_NAME = "Sunnah Radio"
-VERSION = "2.1.1"
+VERSION = "2.1.2"
 CHANNEL_LIVE = "https://www.youtube.com/@SaudiSunnahTv/live"
 
 # ── Audio pipeline constants ────────────────────────────────────────────────
@@ -1243,8 +1243,17 @@ def main():
     smoke = None
     if "--smoke" in argv:   # open the window for N seconds and close (build check)
         smoke = float(argv[argv.index("--smoke") + 1])
-    import tkinter as tk
-    root = tk.Tk()
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        log.critical("Cannot open window: %s", e)
+        msg = ("Sunnah Radio could not start its window.\n\n"
+               "Some app files are missing or damaged. Please delete this folder and "
+               "unzip SunnahRadio-win64.zip again (wait until extraction finishes).\n\n" + str(e)[:300])
+        if IS_WINDOWS:
+            ctypes.windll.user32.MessageBoxW(None, msg, APP_NAME, 0x10)
+        sys.exit(1)
     App(root, smoke_seconds=smoke)
     root.mainloop()
     log.info("=== exit ===")
