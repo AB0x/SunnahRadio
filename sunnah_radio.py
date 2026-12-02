@@ -41,7 +41,7 @@ import time
 import traceback
 
 APP_NAME = "Sunnah Radio"
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 CHANNEL_LIVE = "https://www.youtube.com/@SaudiSunnahTv/live"
 
 # ── Audio pipeline constants ────────────────────────────────────────────────
@@ -222,6 +222,28 @@ _NOT_LIVE_HINTS = ("not currently live", "is not live", "will begin", "premieres
                    "this live event will", "live event has ended", "no live")
 
 
+COOKIES_PATH = os.path.join(DATA_DIR, "cookies.txt")
+
+
+def _is_bot_check(err):
+    low = err.lower()
+    return "not a bot" in low or "sign in to confirm" in low
+
+
+def _cookie_options():
+    """Ways to prove to YouTube we're a normal viewer, best first."""
+    opts = []
+    for p in (COOKIES_PATH, os.path.join(APP_DIR, "cookies.txt")):
+        if os.path.isfile(p):
+            opts.append(["--cookies", p])
+            break
+    # Firefox cookies can be read directly (Chrome/Edge encrypt theirs on Windows).
+    appdata = os.environ.get("APPDATA", "")
+    if appdata and os.path.isdir(os.path.join(appdata, "Mozilla", "Firefox", "Profiles")):
+        opts.append(["--cookies-from-browser", "firefox"])
+    return opts
+
+
 def resolve_stream(data_saver=True):
     test_url = os.environ.get("SUNNAH_TEST_URL")
     if test_url:
@@ -230,19 +252,33 @@ def resolve_stream(data_saver=True):
     cmd = ytdlp_cmd()
     if not cmd:
         raise ResolveError("yt-dlp not found")
-    args = cmd + ["-J", "--no-playlist", "--no-warnings", "--socket-timeout", "20", CHANNEL_LIVE]
-    try:
-        code, out, err = run(args, timeout=120)
-    except subprocess.TimeoutExpired:
-        raise ResolveError("yt-dlp timed out")
+    base = cmd + ["-J", "--no-playlist", "--no-warnings", "--socket-timeout", "20"]
+
+    def attempt(extra):
+        try:
+            return run(base + extra + [CHANNEL_LIVE], timeout=120)
+        except subprocess.TimeoutExpired:
+            raise ResolveError("yt-dlp timed out")
+
+    code, out, err = attempt([])
+    if code != 0 and _is_bot_check(err):
+        # YouTube's "confirm you're not a bot" check: retry with the user's cookies if provided.
+        for extra in _cookie_options():
+            log.info("Bot check — retrying yt-dlp with %s", extra[:2])
+            code, out, err = attempt(extra)
+            if code == 0 or not _is_bot_check(err):
+                break
     if code != 0:
         low = err.lower()
         if any(h in low for h in _NOT_LIVE_HINTS):
             raise NotLive()
+        log.warning("yt-dlp failed: %s", err.strip()[-2000:])
+        if _is_bot_check(err):
+            raise ResolveError("YouTube bot check (see README: cookies.txt)")
         lines = [l for l in err.strip().splitlines() if l.strip()]
         msg = lines[-1] if lines else f"yt-dlp exit code {code}"
-        log.warning("yt-dlp failed: %s", err.strip()[-2000:])
-        raise ResolveError(msg.replace("ERROR: ", "")[:160])
+        msg = re.sub(r"^ERROR:\s*(\[\w+\]\s*)?(\S+:\s*)?", "", msg)
+        raise ResolveError(msg[:80])
 
     info = json.loads(out)
     if info.get("_type") == "playlist":
@@ -453,7 +489,8 @@ class Recorder:
             self.active = True
             self.files = []
             self.audio_bytes = 0
-            self._open()
+            self.retry_at = 0.0
+            # The file is created when the first audio arrives — no empty files if the stream is down.
 
     def stop(self):
         with self.lock:

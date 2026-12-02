@@ -52,4 +52,10 @@ Status keeps saying "retrying"  → check internet; YouTube may be changing
                                    things — the app updates yt-dlp by itself
 "Channel is not live"            → the channel is off air; it will auto-resume
 "No sound device" at the bottom  → plug in speakers/headphones; it retries
+"YouTube bot check"              → rare on home internet (common on VPNs). Fix:
+                                   - If you use Firefox and are signed in to YouTube
+                                     there, it is used automatically; or
+                                   - Export YouTube cookies with a browser extension
+                                     ("Get cookies.txt LOCALLY") and save the file as
+                                     data\cookies.txt next to SunnahRadio.exe
 Anything else                    → send the file  logs\sunnahradio.log
