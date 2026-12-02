@@ -31,7 +31,7 @@ Link + Use        Optional: paste a specific YouTube video link to play it.
 
 STREAM TYPES (shown at the bottom while playing)
 "audio-only"               best case: sound only is downloaded
-"144p, picture discarded"  YouTube offers no sound-only stream for this channel,
+"144p, picture discarded"  only if YouTube offers no sound-only stream (fallback):
                            so the smallest (144p) stream is used and the picture
                            is thrown away. About 0.3 Mbps ≈ 130 MB per hour,
                            versus ~1.1 GB/hour for 720p.

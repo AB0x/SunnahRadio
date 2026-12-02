@@ -41,7 +41,7 @@ import time
 import traceback
 
 APP_NAME = "Sunnah Radio"
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 CHANNEL_LIVE = "https://www.youtube.com/@SaudiSunnahTv/live"
 
 # ── Audio pipeline constants ────────────────────────────────────────────────
@@ -220,6 +220,7 @@ class StreamInfo:
         self.expires, self.kbps, self.fmt = expires, kbps, fmt
         self.mode = "audio-only"
         self.page_url = None
+        self.candidates = [self]
 
 
 _NOT_LIVE_HINTS = ("not currently live", "is not live", "will begin", "premieres in",
@@ -332,41 +333,41 @@ def _resolve_one(source, data_saver):
         except ValueError:
             return 0
 
-    audio_only = [f for f in all_fmts if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
-    if audio_only:
-        mode = "audio-only"
-        if data_saver:
-            best = sorted(audio_only, key=lambda f: (rate(f) or 1e9, fid(f)))[0]
-        else:
-            best = sorted(audio_only, key=lambda f: (rate(f), fid(f)), reverse=True)[0]
+    # Audio-only = no picture. YouTube's live audio streams (itag 233/234) often have an UNKNOWN
+    # audio codec in yt-dlp's data (acodec=None), so only an explicit "none" means "no sound".
+    audio_only = [f for f in all_fmts
+                  if f.get("vcodec") == "none" and f.get("acodec") != "none"
+                  or str(f.get("format_id")) in ("233", "234")]
+    if data_saver:
+        audio_only.sort(key=lambda f: (rate(f) or 1e9, fid(f)))
     else:
-        # Many YouTube live streams only offer sound+picture together. Take the SMALLEST picture
-        # (usually 144p); ffmpeg throws the picture away, so only that tiny video costs bandwidth.
-        muxed = [f for f in all_fmts if f.get("vcodec") not in ("none",) and f.get("acodec") != "none"]
-        if not muxed:
-            raise ResolveError("No playable stream offered by YouTube")
+        audio_only.sort(key=lambda f: (rate(f), fid(f)), reverse=True)
 
-        def size_key(f):
-            return (f.get("height") or 9999, f.get("tbr") or 1e9, fid(f))
+    # Fallback: streams with sound AND picture (smallest picture first; ffmpeg discards the picture).
+    muxed = [f for f in all_fmts if f not in audio_only
+             and f.get("vcodec") != "none" and f.get("acodec") != "none"]
+    muxed.sort(key=lambda f: (f.get("height") or 9999, f.get("tbr") or 1e9, fid(f)))
+    if not data_saver:
+        better = [f for f in muxed if (f.get("height") or 0) >= 360]
+        muxed = better + [f for f in muxed if f not in better]
 
-        muxed.sort(key=size_key)
-        best = muxed[0]
-        if not data_saver:
-            # Better sound: smallest picture that is at least 360p (YouTube gives those 128 kbps audio).
-            best = next((f for f in muxed if (f.get("height") or 0) >= 360), best)
-        mode = f"{best.get('height') or '?'}p, picture discarded"
+    ordered = audio_only + muxed
+    if not ordered:
+        raise ResolveError("No playable stream offered by YouTube")
 
-    url = best["url"]
-    m = re.search(r"[/?&]expire[/=](\d+)", url)
-    expires = int(m.group(1)) if m else None
-    headers = best.get("http_headers") or info.get("http_headers") or {}
-    kbps = rate(best) or None
-    log.info("Resolved '%s' format=%s mode=%s codec=%s/%s kbps=%s expires_in=%s",
-             title, best.get("format_id"), mode, best.get("vcodec"), best.get("acodec"), kbps,
-             (expires - int(time.time())) if expires else None)
-    si = StreamInfo(url, title, headers, expires, kbps, str(best.get("format_id")))
-    si.mode = mode
-    si.page_url = _video_url(info)
+    candidates = []
+    for f in ordered:
+        url = f["url"]
+        m = re.search(r"[/?&]expire[/=](\d+)", url)
+        c = StreamInfo(url, title, f.get("http_headers") or info.get("http_headers") or {},
+                       int(m.group(1)) if m else None, rate(f) or None, str(f.get("format_id")))
+        c.mode = "audio-only" if f in audio_only else f"{f.get('height') or '?'}p, picture discarded"
+        c.page_url = _video_url(info)
+        candidates.append(c)
+    si = candidates[0]
+    si.candidates = candidates
+    log.info("Resolved '%s' — will try formats in order: %s", title,
+             ", ".join(f"{c.fmt} ({c.mode})" for c in candidates))
     return si
 
 
@@ -758,10 +759,18 @@ class Engine:
                 self._wait(delay, gen)
                 continue
 
-            self.title, self.kbps, self.mode = info.title, info.kbps, info.mode
             self.post("title", info.title)
             started = time.monotonic()
-            reason = self._play(info, gen)
+            reason = "no stream"
+            for n, cand in enumerate(info.candidates[:4]):
+                if not self._alive(gen) or self._restart.is_set():
+                    break
+                self.title, self.kbps, self.mode = cand.title, cand.kbps, cand.mode
+                log.info("Playing format %s (%s)", cand.fmt, cand.mode)
+                reason = self._play(cand, gen)
+                if self.last_data:          # audio flowed from this format → don't try others
+                    break
+                log.warning("Format %s gave no audio (%s) — trying the next one", cand.fmt, reason)
             healthy = time.monotonic() - started > 60
             if healthy:
                 fails = 0
