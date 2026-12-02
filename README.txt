@@ -1,4 +1,4 @@
-Sunnah Radio v2 — @SaudiSunnahTv YouTube Live (Audio Only) + Recorder
+Sunnah Radio v2.1 — @SaudiSunnahTv YouTube Live (Audio Only) + Recorder
 =====================================================================
 
 Plays ONLY the audio of the @SaudiSunnahTv live stream, finds the current
@@ -23,7 +23,18 @@ MUTE              Silence the speakers — the stream (and recording) continue
 ● REC / ■ SAVE    Start / stop recording
 ⟳ Reconnect       Force a fresh connection (rarely needed — it's automatic)
 Recordings folder Opens the folder with your recordings
-Data saver        ON = lowest-bitrate audio stream (recommended for speech)
+Data saver        ON = smallest stream (recommended for speech)
+Link + Use        Optional: paste a specific YouTube video link to play it.
+                  Leave empty → the app finds @SaudiSunnahTv's live video by itself
+                  (it also remembers the last live video that worked)
+
+
+STREAM TYPES (shown at the bottom while playing)
+"audio-only"               best case: sound only is downloaded
+"144p, picture discarded"  YouTube offers no sound-only stream for this channel,
+                           so the smallest (144p) stream is used and the picture
+                           is thrown away. About 0.3 Mbps ≈ 130 MB per hour,
+                           versus ~1.1 GB/hour for 720p.
 
 
 RECORDING

@@ -41,7 +41,7 @@ import time
 import traceback
 
 APP_NAME = "Sunnah Radio"
-VERSION = "2.0.1"
+VERSION = "2.1.0"
 CHANNEL_LIVE = "https://www.youtube.com/@SaudiSunnahTv/live"
 
 # ── Audio pipeline constants ────────────────────────────────────────────────
@@ -130,6 +130,8 @@ DEFAULT_SETTINGS = {
     "volume": 80,
     "data_saver": True,          # pick the lowest-bitrate audio-only stream (speech sounds fine)
     "rec_dir": DEFAULT_REC_DIR,
+    "source_url": "",            # optional: a specific YouTube video/channel link to try first
+    "last_video_url": "",        # remembered automatically: the last live video that worked
     "last_ytdlp_update": 0,
 }
 
@@ -216,6 +218,8 @@ class StreamInfo:
     def __init__(self, url, title, headers=None, expires=None, kbps=None, fmt="?"):
         self.url, self.title, self.headers = url, title, headers or {}
         self.expires, self.kbps, self.fmt = expires, kbps, fmt
+        self.mode = "audio-only"
+        self.page_url = None
 
 
 _NOT_LIVE_HINTS = ("not currently live", "is not live", "will begin", "premieres in",
@@ -244,11 +248,35 @@ def _cookie_options():
     return opts
 
 
-def resolve_stream(data_saver=True):
+def _video_url(info):
+    vid = info.get("id")
+    return f"https://www.youtube.com/watch?v={vid}" if vid else None
+
+
+def resolve_stream(settings):
+    """Try, in order: the user's own link (if set), the last stream that worked, the channel's /live page."""
     test_url = os.environ.get("SUNNAH_TEST_URL")
     if test_url:
         return StreamInfo(test_url, "Test stream", kbps=None, fmt="test")
+    sources = []
+    for s in (settings.get("source_url", "").strip(), settings.get("last_video_url", ""), CHANNEL_LIVE):
+        if s and s not in sources:
+            sources.append(s)
+    last_exc = None
+    for src in sources:
+        try:
+            info = _resolve_one(src, settings.get("data_saver", True))
+            if info.page_url and info.page_url != settings.get("last_video_url"):
+                settings["last_video_url"] = info.page_url
+                settings.save()
+            return info
+        except (NotLive, ResolveError) as e:
+            log.info("Source %s: %s", src, type(e).__name__ + (f" {e}" if str(e) else ""))
+            last_exc = e
+    raise last_exc
 
+
+def _resolve_one(source, data_saver):
     cmd = ytdlp_cmd()
     if not cmd:
         raise ResolveError("yt-dlp not found")
@@ -256,7 +284,7 @@ def resolve_stream(data_saver=True):
 
     def attempt(extra):
         try:
-            return run(base + extra + [CHANNEL_LIVE], timeout=120)
+            return run(base + extra + [source], timeout=120)
         except subprocess.TimeoutExpired:
             raise ResolveError("yt-dlp timed out")
 
@@ -290,11 +318,10 @@ def resolve_stream(data_saver=True):
         raise NotLive()
 
     title = info.get("title") or "Live stream"
-    fmts = [f for f in (info.get("formats") or [])
-            if f.get("url") and f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
-    if not fmts:
-        # Refuse to silently fall back to a video stream — that is what wasted bandwidth before.
-        raise ResolveError("No audio-only stream offered by YouTube")
+    all_fmts = [f for f in (info.get("formats") or []) if f.get("url")]
+    log.info("Formats for %s: %s", info.get("id"), "; ".join(
+        f"{f.get('format_id')}:{f.get('vcodec')}/{f.get('acodec')}/{f.get('height')}p/{f.get('tbr')}k/{f.get('protocol')}"
+        for f in all_fmts)[:3000])
 
     def rate(f):
         return f.get("abr") or f.get("tbr") or 0
@@ -305,20 +332,42 @@ def resolve_stream(data_saver=True):
         except ValueError:
             return 0
 
-    if data_saver:
-        best = sorted(fmts, key=lambda f: (rate(f) or 1e9, fid(f)))[0]
+    audio_only = [f for f in all_fmts if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
+    if audio_only:
+        mode = "audio-only"
+        if data_saver:
+            best = sorted(audio_only, key=lambda f: (rate(f) or 1e9, fid(f)))[0]
+        else:
+            best = sorted(audio_only, key=lambda f: (rate(f), fid(f)), reverse=True)[0]
     else:
-        best = sorted(fmts, key=lambda f: (rate(f), fid(f)), reverse=True)[0]
+        # Many YouTube live streams only offer sound+picture together. Take the SMALLEST picture
+        # (usually 144p); ffmpeg throws the picture away, so only that tiny video costs bandwidth.
+        muxed = [f for f in all_fmts if f.get("vcodec") not in ("none",) and f.get("acodec") != "none"]
+        if not muxed:
+            raise ResolveError("No playable stream offered by YouTube")
+
+        def size_key(f):
+            return (f.get("height") or 9999, f.get("tbr") or 1e9, fid(f))
+
+        muxed.sort(key=size_key)
+        best = muxed[0]
+        if not data_saver:
+            # Better sound: smallest picture that is at least 360p (YouTube gives those 128 kbps audio).
+            best = next((f for f in muxed if (f.get("height") or 0) >= 360), best)
+        mode = f"{best.get('height') or '?'}p, picture discarded"
 
     url = best["url"]
     m = re.search(r"[/?&]expire[/=](\d+)", url)
     expires = int(m.group(1)) if m else None
     headers = best.get("http_headers") or info.get("http_headers") or {}
     kbps = rate(best) or None
-    log.info("Resolved '%s' format=%s codec=%s kbps=%s expires_in=%s",
-             title, best.get("format_id"), best.get("acodec"), kbps,
+    log.info("Resolved '%s' format=%s mode=%s codec=%s/%s kbps=%s expires_in=%s",
+             title, best.get("format_id"), mode, best.get("vcodec"), best.get("acodec"), kbps,
              (expires - int(time.time())) if expires else None)
-    return StreamInfo(url, title, headers, expires, kbps, str(best.get("format_id")))
+    si = StreamInfo(url, title, headers, expires, kbps, str(best.get("format_id")))
+    si.mode = mode
+    si.page_url = _video_url(info)
+    return si
 
 
 def update_ytdlp(settings, force=False):
@@ -594,6 +643,7 @@ class Engine:
         self.state = "stopped"               # stopped | connecting | waiting | playing
         self.title = ""
         self.kbps = None
+        self.mode = ""
         self.reconnects = 0
         self.bytes_received = 0
         self.last_data = 0.0
@@ -689,7 +739,7 @@ class Engine:
             self._restart.clear()
             self._set_state("connecting", "⟳ Finding the live stream…")
             try:
-                info = resolve_stream(self.settings.get("data_saver", True))
+                info = resolve_stream(self.settings)
             except NotLive:
                 log.info("Channel not live")
                 self._set_state("waiting", f"○ Channel is not live right now — checking again in {NOT_LIVE_RETRY} s")
@@ -708,7 +758,7 @@ class Engine:
                 self._wait(delay, gen)
                 continue
 
-            self.title, self.kbps = info.title, info.kbps
+            self.title, self.kbps, self.mode = info.title, info.kbps, info.mode
             self.post("title", info.title)
             started = time.monotonic()
             reason = self._play(info, gen)
@@ -889,7 +939,7 @@ class App:
 
     def _build(self):
         tk, root = self.tk, self.root
-        root.geometry("440x640")
+        root.geometry("440x700")
         tk.Frame(root, bg=GREEN, height=6).pack(fill="x")
 
         hdr = tk.Frame(root, bg=BG, pady=12)
@@ -954,6 +1004,18 @@ class App:
                        font=("Consolas", 9), fg=MUTED_TXT, bg=BG, selectcolor=PANEL,
                        activebackground=BG, activeforeground=TEXT).pack(side="left", padx=4)
 
+        sf = tk.Frame(root, bg=BG)
+        sf.pack(pady=(4, 0))
+        tk.Label(sf, text="Link", font=("Consolas", 9), fg="#5a7a6a", bg=BG).pack(side="left", padx=(0, 4))
+        self.src_var = tk.StringVar(value=self.settings.get("source_url", ""))
+        ent = tk.Entry(sf, textvariable=self.src_var, width=36, font=("Consolas", 9), bg=PANEL, fg=TEXT,
+                       insertbackground=TEXT, relief="flat")
+        ent.pack(side="left", ipady=3)
+        btn(sf, "Use", self._on_source, size=8, padx=8).pack(side="left", padx=4)
+        ent.bind("<Return>", lambda _e: self._on_source())
+        tk.Label(root, text="Optional: paste a YouTube video link. Empty = find @SaudiSunnahTv live automatically",
+                 font=("Consolas", 7), fg=DIM, bg=BG).pack()
+
         self.health_var = tk.StringVar(value="")
         tk.Label(root, textvariable=self.health_var, font=("Consolas", 8), fg=DIM, bg=BG).pack(pady=(4, 0))
 
@@ -997,6 +1059,16 @@ class App:
         self.vol_lbl.config(text=f"{v}%")
         self.engine.set_volume(v)
         self.settings["volume"] = v
+
+    def _on_source(self):
+        url = self.src_var.get().strip()
+        if url and "youtu" not in url:
+            self.status_var.set("⚠ That doesn't look like a YouTube link")
+            return
+        self.settings["source_url"] = url
+        self.settings.save()
+        self.status_var.set("Link saved" if url else "Link cleared — using the channel's live page")
+        self.engine.reconnect()
 
     def _on_saver(self):
         self.settings["data_saver"] = bool(self.saver_var.get())
@@ -1064,6 +1136,8 @@ class App:
 
         parts = []
         if e.want:
+            if e.mode and e.state == "playing":
+                parts.append(e.mode)
             parts.append(f"Buffer {e.buffer.seconds():.1f} s")
             parts.append(f"Data ≈{self._net_mb():.1f} MB")
             if e.reconnects:
