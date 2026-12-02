@@ -1,0 +1,55 @@
+Sunnah Radio v2 — @SaudiSunnahTv YouTube Live (Audio Only) + Recorder
+=====================================================================
+
+Plays ONLY the audio of the @SaudiSunnahTv live stream, finds the current
+live video automatically, and records speech to small Opus files.
+
+No Python, no VLC needed. Everything is inside this folder.
+
+
+INSTALL
+───────
+1. Unzip the whole folder anywhere (e.g. Documents\SunnahRadio).
+   Keep the "bin" folder next to SunnahRadio.exe.
+2. Double-click SunnahRadio.exe.
+   First run: Windows SmartScreen may say "Windows protected your PC"
+   → click "More info" → "Run anyway" (the app is not code-signed).
+
+
+BUTTONS
+───────
+▶ PLAY / ■ STOP   Connect to the live stream / disconnect completely
+MUTE              Silence the speakers — the stream (and recording) continue
+● REC / ■ SAVE    Start / stop recording
+⟳ Reconnect       Force a fresh connection (rarely needed — it's automatic)
+Recordings folder Opens the folder with your recordings
+Data saver        ON = lowest-bitrate audio stream (recommended for speech)
+
+
+RECORDING
+─────────
+• Format: Opus, mono, 24 kbps  →  about 11 MB per hour
+• Saved in the "Recordings" folder, named by date and time
+• A new file starts every hour (so a long recording is never one huge file)
+• Works while muted: press REC, then MUTE
+• Pressing REC while stopped connects automatically
+• Opus plays in VLC, Windows Media Player (Win 10/11), and any phone
+
+
+AUTOMATIC PROTECTION
+────────────────────
+• No audio for 15 s → reconnects by itself (status shows "Reconnecting…")
+• YouTube link refreshed before it expires (~every 6 h)
+• Channel offline → checks again every 60 s, resumes by itself
+• Sound device lost (headphones unplugged) → reopens it
+• PC is kept from sleeping while playing/recording (screen can still turn off)
+• yt-dlp (the YouTube reader) updates itself once a day
+
+
+TROUBLESHOOTING
+───────────────
+Status keeps saying "retrying"  → check internet; YouTube may be changing
+                                   things — the app updates yt-dlp by itself
+"Channel is not live"            → the channel is off air; it will auto-resume
+"No sound device" at the bottom  → plug in speakers/headphones; it retries
+Anything else                    → send the file  logs\sunnahradio.log

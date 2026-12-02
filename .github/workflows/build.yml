@@ -1,0 +1,93 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build SunnahRadio.exe
+        run: pyinstaller --noconfirm --onedir --windowed --name SunnahRadio --collect-all sounddevice sunnah_radio.py
+
+      - name: Download helper programs (yt-dlp, ffmpeg, deno)
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $bin = "dist/SunnahRadio/bin"
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          Invoke-WebRequest https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -OutFile "$bin/yt-dlp.exe"
+          Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip -OutFile ff.zip
+          Expand-Archive ff.zip -DestinationPath ff
+          Copy-Item (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName $bin
+          Invoke-WebRequest https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip -OutFile deno.zip
+          Expand-Archive deno.zip -DestinationPath $bin
+          Get-ChildItem $bin | Format-Table Name, Length
+
+      - name: Check helper programs
+        shell: pwsh
+        run: |
+          $bin = "dist/SunnahRadio/bin"
+          & "$bin/yt-dlp.exe" --version
+          & "$bin/deno.exe" --version
+          $enc = & "$bin/ffmpeg.exe" -hide_banner -encoders
+          if (-not ($enc -match 'libopus')) { throw "ffmpeg has no libopus encoder" }
+          "ffmpeg libopus OK"
+
+      - name: Window smoke test (exe opens and closes cleanly)
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/SunnahRadio/SunnahRadio.exe -ArgumentList '--smoke','6' -PassThru
+          if (-not $p.WaitForExit(40000)) { $p.Kill(); throw "exe did not close" }
+          Get-Content dist/SunnahRadio/logs/sunnahradio.log
+          if (Select-String -Path dist/SunnahRadio/logs/sunnahradio.log -Pattern 'CRITICAL|Traceback') { throw "errors in log" }
+
+      - name: Live test - find @SaudiSunnahTv stream and record 45 s
+        continue-on-error: true
+        shell: pwsh
+        env:
+          SUNNAH_BIN: ${{ github.workspace }}/dist/SunnahRadio/bin
+        run: |
+          python sunnah_radio.py --selftest 45 --out selftest.txt
+          Get-Content selftest.txt
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force dist/SunnahRadio/logs, dist/SunnahRadio/data -ErrorAction SilentlyContinue
+          Copy-Item README.txt dist/SunnahRadio/
+          Compress-Archive -Path dist/SunnahRadio -DestinationPath SunnahRadio-win64.zip
+          "{0:N1} MB" -f ((Get-Item SunnahRadio-win64.zip).Length / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SunnahRadio-win64
+          path: |
+            SunnahRadio-win64.zip
+            selftest.txt
+          if-no-files-found: warn
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "build-$($env:GITHUB_RUN_NUMBER)" }
+          gh release create $tag SunnahRadio-win64.zip --title "Sunnah Radio $tag" --notes "Windows 64-bit. Unzip and run SunnahRadio.exe. See README.txt." --latest
