@@ -41,8 +41,14 @@ import time
 import traceback
 
 APP_NAME = "Sunnah Radio"
-VERSION = "2.1.2"
+VERSION = "2.2.0"
 CHANNEL_LIVE = "https://www.youtube.com/@SaudiSunnahTv/live"
+X_HANDLE = "sunnatvsa"                                   # https://x.com/sunnatvsa
+X_TIMELINE_URL = os.environ.get("SUNNAH_X_TIMELINE_URL") or \
+    f"https://syndication.twitter.com/srv/timeline-profile/screen-name/{X_HANDLE}"
+X_CHECK_EVERY = 180            # seconds between looks at the X profile (avoid hammering X)
+PREFERRED_RECHECK = int(os.environ.get("SUNNAH_PREF_RECHECK", "600"))  # while on the backup platform
+PLATFORM_NAMES = {"youtube": "YouTube", "x": "X"}
 
 # ── Audio pipeline constants ────────────────────────────────────────────────
 SAMPLE_RATE = 48000
@@ -130,7 +136,10 @@ DEFAULT_SETTINGS = {
     "volume": 80,
     "data_saver": True,          # pick the lowest-bitrate audio-only stream (speech sounds fine)
     "rec_dir": DEFAULT_REC_DIR,
-    "source_url": "",            # optional: a specific YouTube video/channel link to try first
+    "source_url": "",            # optional: a specific YouTube or X link to try first
+    "platform": "youtube",       # preferred platform: "youtube" or "x"
+    "auto_fallback": True,       # if the preferred platform isn't live, use the other one
+    "last_x_url": "",            # remembered automatically: the last X broadcast that worked
     "last_video_url": "",        # remembered automatically: the last live video that worked
     "last_ytdlp_update": 0,
 }
@@ -221,6 +230,7 @@ class StreamInfo:
         self.mode = "audio-only"
         self.page_url = None
         self.candidates = [self]
+        self.platform = "youtube"
 
 
 _NOT_LIVE_HINTS = ("not currently live", "is not live", "will begin", "premieres in",
@@ -249,32 +259,132 @@ def _cookie_options():
     return opts
 
 
+def platform_of(url):
+    u = (url or "").lower()
+    if "x.com/" in u or "twitter.com/" in u or "pscp.tv/" in u or "periscope.tv/" in u:
+        return "x"
+    return "youtube"
+
+
 def _video_url(info):
-    vid = info.get("id")
-    return f"https://www.youtube.com/watch?v={vid}" if vid else None
+    if info.get("extractor_key", "").lower().startswith("youtube") and info.get("id"):
+        return f"https://www.youtube.com/watch?v={info['id']}"
+    return info.get("webpage_url") or info.get("original_url")
 
 
-def resolve_stream(settings):
-    """Try, in order: the user's own link (if set), the last stream that worked, the channel's /live page."""
-    test_url = os.environ.get("SUNNAH_TEST_URL")
-    if test_url:
-        return StreamInfo(test_url, "Test stream", kbps=None, fmt="test")
+class _XCache:
+    at = 0.0
+    ids = []
+    note = ""
+
+
+_BCAST_RE = re.compile(r"(?:x|twitter)\.com\\?/i\\?/broadcasts\\?/([A-Za-z0-9]{8,20})")
+_PSCP_RE = re.compile(r"(?:pscp|periscope)\.tv\\?/w\\?/([A-Za-z0-9]{8,20})")
+
+
+def find_x_broadcasts(force=False):
+    """Look at @sunnatvsa's recent posts (public, no login) and return broadcast IDs, newest first."""
+    if not force and time.time() - _XCache.at < X_CHECK_EVERY:
+        return list(_XCache.ids)
+    import urllib.request
+    ids, note = [], ""
+    try:
+        req = urllib.request.Request(X_TIMELINE_URL, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+            "Accept-Language": "en,ar;q=0.8"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            body = r.read().decode("utf-8", "replace")
+            status = r.status
+        for m in list(_BCAST_RE.finditer(body)) + list(_PSCP_RE.finditer(body)):
+            if m.group(1) not in ids:
+                ids.append(m.group(1))
+        note = f"HTTP {status}, {len(body)} bytes, {len(ids)} broadcast link(s)"
+        if "__NEXT_DATA__" not in body:
+            note += ", unexpected page format"
+    except Exception as e:
+        note = f"could not read X profile: {e}"
+    log.info("X @%s: %s %s", X_HANDLE, note, ids[:5])
+    _XCache.at, _XCache.ids, _XCache.note = time.time(), ids, note
+    return ids
+
+
+def _resolve_youtube(settings):
     sources = []
-    for s in (settings.get("source_url", "").strip(), settings.get("last_video_url", ""), CHANNEL_LIVE):
+    custom = settings.get("source_url", "").strip()
+    for s in (custom if platform_of(custom) == "youtube" else "", settings.get("last_video_url", ""), CHANNEL_LIVE):
         if s and s not in sources:
             sources.append(s)
+    return _try_sources(settings, sources, "last_video_url")
+
+
+def _resolve_x(settings):
+    sources = []
+    custom = settings.get("source_url", "").strip()
+    if custom and platform_of(custom) == "x" and "/broadcasts/" in custom:
+        sources.append(custom)
+    if settings.get("last_x_url"):
+        sources.append(settings["last_x_url"])
+    for bid in find_x_broadcasts()[:3]:
+        u = f"https://x.com/i/broadcasts/{bid}"
+        if u not in sources:
+            sources.append(u)
+    if not sources:
+        raise NotLive("couldn't check (see log)" if "could not" in _XCache.note else "")
+    return _try_sources(settings, sources, "last_x_url")
+
+
+def _try_sources(settings, sources, remember_key):
     last_exc = None
     for src in sources:
         try:
             info = _resolve_one(src, settings.get("data_saver", True))
-            if info.page_url and info.page_url != settings.get("last_video_url"):
-                settings["last_video_url"] = info.page_url
+            info.platform = platform_of(src)
+            if info.page_url and info.page_url != settings.get(remember_key):
+                settings[remember_key] = info.page_url
                 settings.save()
             return info
         except (NotLive, ResolveError) as e:
             log.info("Source %s: %s", src, type(e).__name__ + (f" {e}" if str(e) else ""))
             last_exc = e
-    raise last_exc
+            if src == settings.get(remember_key):
+                settings[remember_key] = ""          # that stream ended — stop trying it first
+                settings.save()
+    raise last_exc or NotLive()
+
+
+_RESOLVERS = {"youtube": _resolve_youtube, "x": _resolve_x}
+
+
+def platform_order(settings):
+    pref = settings.get("platform", "youtube")
+    other = "x" if pref == "youtube" else "youtube"
+    order = [pref] + ([other] if settings.get("auto_fallback", True) else [])
+    custom = settings.get("source_url", "").strip()
+    if custom and platform_of(custom) in order:         # a pasted link's platform goes first
+        order.remove(platform_of(custom))
+        order.insert(0, platform_of(custom))
+    return order
+
+
+def resolve_stream(settings, only=None):
+    """Find a live stream: preferred platform first, then (if enabled) the other one."""
+    test_url = os.environ.get("SUNNAH_TEST_URL")
+    if test_url:
+        return StreamInfo(test_url, "Test stream", kbps=None, fmt="test")
+    results, errors = [], []
+    for plat in ([only] if only else platform_order(settings)):
+        try:
+            return _RESOLVERS[plat](settings)
+        except NotLive as e:
+            results.append(f"{PLATFORM_NAMES[plat]}: {str(e) or 'not live'}")
+        except ResolveError as e:
+            errors.append(e)
+            results.append(f"{PLATFORM_NAMES[plat]}: {e}")
+    summary = " · ".join(results)
+    if errors and len(errors) == len(results):
+        raise ResolveError(summary)
+    raise NotLive(summary)
 
 
 def _resolve_one(source, data_saver):
@@ -290,7 +400,9 @@ def _resolve_one(source, data_saver):
             raise ResolveError("yt-dlp timed out")
 
     code, out, err = attempt([])
-    if code != 0 and _is_bot_check(err):
+    needs_login = platform_of(source) == "x" and any(
+        w in err.lower() for w in ("login", "log in", "authenticat", "guest token", "401", "403"))
+    if code != 0 and (_is_bot_check(err) or needs_login):
         # YouTube's "confirm you're not a bot" check: retry with the user's cookies if provided.
         for extra in _cookie_options():
             log.info("Bot check — retrying yt-dlp with %s", extra[:2])
@@ -645,6 +757,7 @@ class Engine:
         self.title = ""
         self.kbps = None
         self.mode = ""
+        self.platform = ""
         self.reconnects = 0
         self.bytes_received = 0
         self.last_data = 0.0
@@ -655,6 +768,7 @@ class Engine:
         self._proc = None
         self._proc_lock = threading.Lock()
         self._thread = None
+        self._pref_back = threading.Event()
 
     @staticmethod
     def _gain(v):
@@ -741,9 +855,10 @@ class Engine:
             self._set_state("connecting", "⟳ Finding the live stream…")
             try:
                 info = resolve_stream(self.settings)
-            except NotLive:
-                log.info("Channel not live")
-                self._set_state("waiting", f"○ Channel is not live right now — checking again in {NOT_LIVE_RETRY} s")
+            except NotLive as e:
+                log.info("Not live: %s", e)
+                where = str(e) or "Channel is not live"
+                self._set_state("waiting", f"○ {where} — checking again in {NOT_LIVE_RETRY} s")
                 self._wait(NOT_LIVE_RETRY, gen)
                 continue
             except Exception as e:
@@ -766,6 +881,7 @@ class Engine:
                 if not self._alive(gen) or self._restart.is_set():
                     break
                 self.title, self.kbps, self.mode = cand.title, cand.kbps, cand.mode
+                self.platform = info.platform
                 log.info("Playing format %s (%s)", cand.fmt, cand.mode)
                 reason = self._play(cand, gen)
                 if self.last_data:          # audio flowed from this format → don't try others
@@ -812,6 +928,11 @@ class Engine:
 
         reason = "stream ended"
         live_announced = False
+        pref = self.settings.get("platform", "youtube")
+        on_backup = (getattr(info, "platform", pref) != pref and self.settings.get("auto_fallback", True)
+                     and not self.settings.get("source_url", "").strip())
+        next_pref_check = time.monotonic() + PREFERRED_RECHECK
+        self._pref_back = threading.Event()
         while True:
             if not self._alive(gen):
                 reason = "stopped"
@@ -830,12 +951,19 @@ class Engine:
                     break
                 if not live_announced:
                     live_announced = True
-                    self._set_state("playing", "● Live")
+                    self._set_state("playing", f"● Live on {PLATFORM_NAMES.get(getattr(info, 'platform', ''), 'YouTube')}")
             elif now - connect_time > FIRST_AUDIO_TIMEOUT:
                 reason = "no audio after connecting"
                 break
             if info.expires and time.time() > info.expires - LINK_REFRESH_MARGIN:
-                reason = "refreshing YouTube link"
+                reason = "refreshing stream link"
+                break
+            if on_backup and now >= next_pref_check:
+                next_pref_check = now + PREFERRED_RECHECK
+                threading.Thread(target=self._check_preferred, args=(pref,), name="pref-check",
+                                 daemon=True).start()
+            if self._pref_back.is_set():
+                reason = f"{PLATFORM_NAMES[pref]} is live again — switching back"
                 break
             self.audio.ensure()
             self._wake.wait(0.5)
@@ -850,6 +978,15 @@ class Engine:
             except Exception:
                 p.kill()
         return reason
+
+    def _check_preferred(self, pref):
+        try:
+            resolve_stream(self.settings, only=pref)
+            log.info("Preferred platform %s is live again", pref)
+            self._pref_back.set()
+            self._wake.set()
+        except Exception as e:
+            log.info("Preferred platform %s still not available: %s", pref, e)
 
     def _read_pcm(self, p):
         carry = b""
@@ -948,7 +1085,7 @@ class App:
 
     def _build(self):
         tk, root = self.tk, self.root
-        root.geometry("440x700")
+        root.geometry("440x730")
         tk.Frame(root, bg=GREEN, height=6).pack(fill="x")
 
         hdr = tk.Frame(root, bg=BG, pady=12)
@@ -1013,6 +1150,19 @@ class App:
                        font=("Consolas", 9), fg=MUTED_TXT, bg=BG, selectcolor=PANEL,
                        activebackground=BG, activeforeground=TEXT).pack(side="left", padx=4)
 
+        pf = tk.Frame(root, bg=BG)
+        pf.pack(pady=(4, 0))
+        tk.Label(pf, text="Source", font=("Consolas", 9), fg="#5a7a6a", bg=BG).pack(side="left", padx=(0, 6))
+        self.plat_var = tk.StringVar(value=self.settings.get("platform", "youtube"))
+        for val, label in (("youtube", "YouTube"), ("x", "X (@sunnatvsa)")):
+            tk.Radiobutton(pf, text=label, value=val, variable=self.plat_var, command=self._on_platform,
+                           font=("Consolas", 9), fg=MUTED_TXT, bg=BG, selectcolor=PANEL,
+                           activebackground=BG, activeforeground=TEXT).pack(side="left", padx=2)
+        self.fallback_var = tk.BooleanVar(value=bool(self.settings.get("auto_fallback", True)))
+        tk.Checkbutton(pf, text="Auto-switch", variable=self.fallback_var, command=self._on_platform,
+                       font=("Consolas", 9), fg=MUTED_TXT, bg=BG, selectcolor=PANEL,
+                       activebackground=BG, activeforeground=TEXT).pack(side="left", padx=(8, 0))
+
         sf = tk.Frame(root, bg=BG)
         sf.pack(pady=(4, 0))
         tk.Label(sf, text="Link", font=("Consolas", 9), fg="#5a7a6a", bg=BG).pack(side="left", padx=(0, 4))
@@ -1022,7 +1172,7 @@ class App:
         ent.pack(side="left", ipady=3)
         btn(sf, "Use", self._on_source, size=8, padx=8).pack(side="left", padx=4)
         ent.bind("<Return>", lambda _e: self._on_source())
-        tk.Label(root, text="Optional: paste a YouTube video link. Empty = find @SaudiSunnahTv live automatically",
+        tk.Label(root, text="Optional: paste a YouTube or X broadcast link. Empty = find the live stream automatically",
                  font=("Consolas", 7), fg=DIM, bg=BG).pack()
 
         self.health_var = tk.StringVar(value="")
@@ -1071,12 +1221,20 @@ class App:
 
     def _on_source(self):
         url = self.src_var.get().strip()
-        if url and "youtu" not in url:
-            self.status_var.set("⚠ That doesn't look like a YouTube link")
+        if url and not any(d in url.lower() for d in ("youtu", "x.com/", "twitter.com/", "pscp.tv/")):
+            self.status_var.set("⚠ Paste a YouTube or X link")
             return
         self.settings["source_url"] = url
         self.settings.save()
-        self.status_var.set("Link saved" if url else "Link cleared — using the channel's live page")
+        self.status_var.set("Link saved" if url else "Link cleared — finding the live stream automatically")
+        self.engine.reconnect()
+
+    def _on_platform(self):
+        self.settings["platform"] = self.plat_var.get()
+        self.settings["auto_fallback"] = bool(self.fallback_var.get())
+        self.settings.save()
+        order = " → ".join(PLATFORM_NAMES[p] for p in platform_order(self.settings))
+        self.status_var.set(f"Source order: {order}")
         self.engine.reconnect()
 
     def _on_saver(self):
@@ -1145,6 +1303,8 @@ class App:
 
         parts = []
         if e.want:
+            if e.state == "playing" and e.platform:
+                parts.append(PLATFORM_NAMES.get(e.platform, e.platform))
             if e.mode and e.state == "playing":
                 parts.append(e.mode)
             parts.append(f"Buffer {e.buffer.seconds():.1f} s")
@@ -1210,6 +1370,8 @@ def selftest(seconds, out_path):
 
     settings = Settings()
     settings["rec_dir"] = os.path.join(DATA_DIR, "selftest_rec")
+    if os.environ.get("SUNNAH_PLATFORM"):
+        settings["platform"] = os.environ["SUNNAH_PLATFORM"]
     msgs = []
     eng = Engine(settings, lambda k, p=None: msgs.append((k, p)), enable_audio=False)
     say(f"ffmpeg={find_tool('ffmpeg')} ytdlp={ytdlp_cmd()}")

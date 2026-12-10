@@ -1,4 +1,4 @@
-Sunnah Radio v2.1 — @SaudiSunnahTv YouTube Live (Audio Only) + Recorder
+Sunnah Radio v2.2 — @SaudiSunnahTv YouTube Live (Audio Only) + Recorder
 =====================================================================
 
 Plays ONLY the audio of the @SaudiSunnahTv live stream, finds the current
@@ -23,8 +23,13 @@ MUTE              Silence the speakers — the stream (and recording) continue
 ● REC / ■ SAVE    Start / stop recording
 ⟳ Reconnect       Force a fresh connection (rarely needed — it's automatic)
 Recordings folder Opens the folder with your recordings
+Source            YouTube (@SaudiSunnahTv) or X (@sunnatvsa) — which one to try first
+Auto-switch       ON = if the chosen one isn't live, use the other automatically;
+                  while on the backup, it checks every 10 min and switches back
+                  to your chosen source as soon as it is live again
 Data saver        ON = smallest stream (recommended for speech)
-Link + Use        Optional: paste a specific YouTube video link to play it.
+Link + Use        Optional: paste a specific YouTube link or X broadcast link
+                  (x.com/i/broadcasts/...) to play it.
                   Leave empty → the app finds @SaudiSunnahTv's live video by itself
                   (it also remembers the last live video that worked)
 
@@ -55,6 +60,15 @@ AUTOMATIC PROTECTION
 • Sound device lost (headphones unplugged) → reopens it
 • PC is kept from sleeping while playing/recording (screen can still turn off)
 • yt-dlp (the YouTube reader) updates itself once a day
+
+
+X (TWITTER) NOTES
+─────────────────
+• X live streams come with picture; the smallest size is used and the picture
+  is thrown away (usually ~0.3–0.5 Mbps).
+• The app finds X broadcasts by reading @sunnatvsa's recent public posts.
+  If the status says "X: couldn't check", open the broadcast on x.com, copy its
+  link (x.com/i/broadcasts/...) into the Link box and press Use.
 
 
 TROUBLESHOOTING
