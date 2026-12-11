@@ -187,7 +187,8 @@ class MainActivity : Activity() {
         fun add(v: View, top: Int = 0) =
             col.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top) })
 
-        add(View(this).apply { setBackgroundColor(GREEN) }.also { it.minimumHeight = dp(4) })
+        // Fixed 4 dp height: a plain View set to WRAP_CONTENT would grow to fill the whole screen on tall phones.
+        col.addView(View(this).apply { setBackgroundColor(GREEN) }, LinearLayout.LayoutParams(MATCH_PARENT, dp(4)))
         add(tv("☽", 36f, GOLD), 10)
         add(tv("SUNNAH RADIO", 26f, TEXT, bold = true))
         add(tv("YouTube @SaudiSunnahTv  •  X @sunnatvsa  •  Audio only", 12f, MUTED))
