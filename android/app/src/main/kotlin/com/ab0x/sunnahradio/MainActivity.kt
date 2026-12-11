@@ -123,7 +123,7 @@ class MainActivity : Activity() {
             val blink = if ((System.currentTimeMillis() / 500) % 2 == 0L) "●" else "○"
             recTv.text = String.format(Locale.US, "%s REC  %s  •  %.1f MB", blink, hms(st.recSeconds), st.recBytes / 1e6)
             recTv.setTextColor(RED)
-            recBtn.text = "■  SAVE"
+            recBtn.text = "■ SAVE"
         } else {
             recTv.text = "Recording off"
             recTv.setTextColor(DIM)
@@ -202,7 +202,15 @@ class MainActivity : Activity() {
         playBtn = btn("▶  PLAY", GREEN, BG) { onPlay() }
         muteBtn = btn("MUTE", PANEL, TEXT) { svc?.let { it.setMute(!it.muted) } }
         recBtn = btn("●  REC", PANEL, RED) { onRec() }
-        add(row(playBtn, muteBtn, recBtn), 14)
+        playBtn.textSize = 16f
+        val mainRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            listOf(playBtn, muteBtn, recBtn).forEach { b ->
+                b.isSingleLine = true
+                addView(b, LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+            }
+        }
+        add(mainRow, 18)
         add(row(btn("⟳ Reconnect", PANEL, TEXT) { svc?.reconnect() }), 2)
 
         // Source choice
@@ -258,7 +266,20 @@ class MainActivity : Activity() {
         add(tv("Recordings: Music/SunnahRadio  •  Opus 24 kbps mono", 11f, DIM, mono = true), 6)
         add(tv("v${BuildConfig.VERSION_NAME}", 10f, Color.parseColor("#2a4a3a"), mono = true), 6)
 
-        return ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true; addView(col) }
+        return ScrollView(this).apply {
+            setBackgroundColor(BG); isFillViewport = true; addView(col)
+            setOnApplyWindowInsetsListener { v, insets ->
+                val (top, bottom) = if (Build.VERSION.SDK_INT >= 30) {
+                    val b = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.ime())
+                    b.top to b.bottom
+                } else {
+                    @Suppress("DEPRECATION")
+                    insets.systemWindowInsetTop to insets.systemWindowInsetBottom
+                }
+                col.setPadding(dp(18), top + dp(16), dp(18), bottom + dp(20))
+                insets
+            }
+        }
     }
 
     private fun onPlay() {
