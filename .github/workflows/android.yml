@@ -1,0 +1,78 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.1'
+
+      - name: Unit tests
+        run: gradle -p android :app:testReleaseUnitTest --stacktrace
+
+      - name: Build release APK
+        run: |
+          gradle -p android :app:assembleRelease --stacktrace
+          cp android/app/build/outputs/apk/release/app-release.apk SunnahRadio-android.apk
+          ls -la SunnahRadio-android.apk
+
+      - name: Local test stream (HLS audio, like YouTube's)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          mkdir -p /tmp/hls
+          (cd /tmp/hls && nohup ffmpeg -hide_banner -loglevel error -re -f lavfi -i "sine=frequency=300:sample_rate=44100" -c:a aac -b:a 48k -ac 2 -f hls -hls_time 2 -hls_list_size 6 -hls_flags delete_segments live.m3u8 > /tmp/ffmpeg.log 2>&1 &)
+          (nohup python3 -m http.server 8765 --bind 0.0.0.0 --directory /tmp/hls > /tmp/http.log 2>&1 &)
+          sleep 8; ls /tmp/hls
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator test — play, record, mute, stop
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
+          script: bash android/ci/e2e.sh SunnahRadio-android.apk
+
+      - name: Verify recording
+        run: python3 android/ci/verify.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-test-results
+          path: |
+            out/
+            SunnahRadio-android.apk
+
+      - name: Publish APK (fixed download link)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Sunnah Radio for Android — build ${GITHUB_RUN_NUMBER} ($(date -u +%Y-%m-%d)). Download SunnahRadio-android.apk below and open it on your phone (Android 8+)."
+          gh release view android-latest > /dev/null 2>&1 || \
+            gh release create android-latest --title "Sunnah Radio for Android" --notes "$NOTES" --latest=false
+          gh release upload android-latest SunnahRadio-android.apk --clobber
+          gh release edit android-latest --notes "$NOTES"

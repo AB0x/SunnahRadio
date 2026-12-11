@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- crescent moon -->
+    <path android:fillColor="#C8A84B"
+        android:pathData="M62,32 A23,23 0 1,0 62,76 A18,18 0 1,1 62,32 Z" />
+    <!-- small sound waves -->
+    <path android:strokeColor="#1A8A5A" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M68,47 Q72,54 68,61 M74,43 Q80,54 74,65" />
+</vector>
