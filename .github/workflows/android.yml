@@ -74,5 +74,6 @@ jobs:
           NOTES="Sunnah Radio for Android — build ${GITHUB_RUN_NUMBER} ($(date -u +%Y-%m-%d)). Download SunnahRadio-android.apk below and open it on your phone (Android 8+)."
           gh release view android-latest > /dev/null 2>&1 || \
             gh release create android-latest --title "Sunnah Radio for Android" --notes "$NOTES" --latest=false
-          gh release upload android-latest SunnahRadio-android.apk --clobber
+          cp out/2_muted_recording.png screenshot.png
+          gh release upload android-latest SunnahRadio-android.apk screenshot.png --clobber
           gh release edit android-latest --notes "$NOTES"
