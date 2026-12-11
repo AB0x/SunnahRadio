@@ -25,7 +25,7 @@ jobs:
           gradle-version: '9.9.1'
 
       - name: Unit tests
-        run: bash android/ci/gradle.sh :app:testReleaseUnitTest
+        run: bash android/ci/gradle.sh :app:testDebugUnitTest
 
       - name: Build release APK
         run: |
